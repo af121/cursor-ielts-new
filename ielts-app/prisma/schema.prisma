@@ -1,0 +1,495 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================
+// Enums
+// ==========================
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum SkillType {
+  LISTENING
+  READING
+  WRITING
+  SPEAKING
+}
+
+enum QuestionType {
+  MULTIPLE_CHOICE
+  TRUE_FALSE
+  MATCHING
+  SHORT_ANSWER
+}
+
+enum SubscriptionPlan {
+  FREE
+  PREMIUM
+}
+
+enum AttemptMode {
+  PRACTICE
+  MOCK
+}
+
+enum PartnerRequestStatus {
+  OPEN
+  MATCHED
+  CLOSED
+}
+
+enum LessonProgressStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum ContinuedCategory {
+  ACADEMIC
+  WORKPLACE
+  CONVERSATIONAL
+}
+
+// ==========================
+// NextAuth core models
+// (from Prisma adapter reference)
+// ==========================
+
+model User {
+  id            String   @id @default(cuid())
+  name          String?
+  email         String?  @unique
+  emailVerified DateTime?
+  image         String?
+  passwordHash  String?
+  role          Role     @default(USER)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  accounts      Account[]
+  sessions      Session[]
+
+  // Domain relations
+  subscriptions Subscription[]
+  attempts      TestAttempt[]
+  writings      WritingSubmission[]
+  speakings     SpeakingSubmission[]
+  studyPlan     StudyPlan?
+  skillProgress SkillProgress[]
+  scoreHistory  ScoreHistory[]
+  streak        Streak?
+  userBadges    UserBadge[]
+  reviews       EssayPeerReview[] @relation("ReviewerReviews")
+  partnerRequests SpeakingPartnerRequest[]
+  lessonProgress   LessonProgress[]
+  events           AnalyticsEvent[]
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ==========================
+// Subscriptions / Paywall
+// ==========================
+
+model Subscription {
+  id                   String            @id @default(cuid())
+  userId               String            @unique
+  plan                 SubscriptionPlan  @default(FREE)
+  status               String            @default("inactive")
+  stripeCustomerId     String?
+  stripeSubscriptionId String?
+  currentPeriodEnd     DateTime?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ==========================
+// Tests / Content
+// ==========================
+
+model Test {
+  id            String     @id @default(cuid())
+  title         String
+  description   String?
+  skill         SkillType
+  durationMins  Int        @default(60)
+  isPublished   Boolean    @default(false)
+  createdById   String?
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  passages      Passage[]
+  questions     Question[]
+  writingPrompts  WritingPrompt[]
+  speakingPrompts SpeakingPrompt[]
+  attempts      TestAttempt[]
+}
+
+model Passage {
+  id        String    @id @default(cuid())
+  testId    String
+  skill     SkillType // LISTENING or READING
+  title     String?
+  content   String?
+  audioUrl  String?
+  order     Int       @default(0)
+
+  test      Test      @relation(fields: [testId], references: [id], onDelete: Cascade)
+  questions Question[]
+}
+
+model Question {
+  id                 String        @id @default(cuid())
+  testId             String
+  passageId          String?
+  type               QuestionType
+  prompt             String
+  order              Int           @default(0)
+  correctAnswerText  String?
+  explanation        String?
+
+  test     Test     @relation(fields: [testId], references: [id], onDelete: Cascade)
+  passage  Passage? @relation(fields: [passageId], references: [id])
+  choices  Choice[]
+  answers  ObjectiveAnswer[]
+}
+
+model Choice {
+  id         String   @id @default(cuid())
+  questionId String
+  text       String
+  isCorrect  Boolean  @default(false)
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  selectedBy ObjectiveAnswer[] @relation("SelectedChoice")
+}
+
+model WritingPrompt {
+  id        String   @id @default(cuid())
+  testId    String
+  task      Int      // 1 or 2
+  prompt    String
+  rubric    String?
+
+  test      Test     @relation(fields: [testId], references: [id], onDelete: Cascade)
+  submissions WritingSubmission[]
+}
+
+model SpeakingPrompt {
+  id        String   @id @default(cuid())
+  testId    String
+  part      Int      // 1, 2, or 3
+  prompt    String
+  followUps Json?
+
+  test      Test     @relation(fields: [testId], references: [id], onDelete: Cascade)
+  submissions SpeakingSubmission[]
+}
+
+// ==========================
+// Attempts & Answers
+// ==========================
+
+model TestAttempt {
+  id          String      @id @default(cuid())
+  userId      String
+  testId      String
+  mode        AttemptMode @default(PRACTICE)
+  startedAt   DateTime    @default(now())
+  completedAt DateTime?
+  totalScore  Float?      // raw score
+  bandScore   Float?      // 0-9
+  timeTakenMs Int?
+
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  test   Test @relation(fields: [testId], references: [id], onDelete: Cascade)
+  answers ObjectiveAnswer[]
+  writingSubmissions  WritingSubmission[] @relation("WritingAttempt")
+  speakingSubmissions SpeakingSubmission[] @relation("SpeakingAttempt")
+}
+
+model ObjectiveAnswer {
+  id            String    @id @default(cuid())
+  attemptId     String
+  questionId    String
+  selectedChoiceId String?
+  answerText    String?
+  isCorrect     Boolean?
+  score         Float?    // per-question score if partial credit
+
+  attempt  TestAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question Question    @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  selectedChoice Choice? @relation("SelectedChoice", fields: [selectedChoiceId], references: [id])
+}
+
+model WritingSubmission {
+  id              String   @id @default(cuid())
+  userId          String
+  writingPromptId String
+  attemptId       String?
+  content         String
+  wordCount       Int?
+  aiBand          Float?
+  aiFeedback      Json?
+  corrections     Json?
+  tips            Json?
+  humanBand       Float?
+  humanFeedback   String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  prompt   WritingPrompt  @relation(fields: [writingPromptId], references: [id], onDelete: Cascade)
+  attempt  TestAttempt?   @relation("WritingAttempt", fields: [attemptId], references: [id])
+  reviews  EssayPeerReview[]
+}
+
+model SpeakingSubmission {
+  id               String   @id @default(cuid())
+  userId           String
+  speakingPromptId String
+  attemptId        String?
+  audioUrl         String
+  transcript       String?
+  aiBand           Float?
+  fluencyScore     Float?
+  grammarScore     Float?
+  vocabularyScore  Float?
+  pronunciationScore Float?
+  aiFeedback       Json?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user    User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  prompt  SpeakingPrompt  @relation(fields: [speakingPromptId], references: [id], onDelete: Cascade)
+  attempt TestAttempt?    @relation("SpeakingAttempt", fields: [attemptId], references: [id])
+}
+
+// ==========================
+// Study Plan & Progress
+// ==========================
+
+model StudyPlan {
+  id           String    @id @default(cuid())
+  userId       String    @unique
+  targetBand   Float?
+  focusSkills  SkillType[]
+  plan         Json?
+  nextReviewAt DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model SkillProgress {
+  id           String    @id @default(cuid())
+  userId       String
+  skill        SkillType
+  bandEstimate Float?
+  accuracy     Float?
+  attempts     Int       @default(0)
+  updatedAt    DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, skill])
+}
+
+model ScoreHistory {
+  id        String    @id @default(cuid())
+  userId    String
+  skill     SkillType
+  band      Float
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ==========================
+// Gamification
+// ==========================
+
+model Streak {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  current   Int      @default(0)
+  longest   Int      @default(0)
+  lastDate  DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Badge {
+  id          String   @id @default(cuid())
+  slug        String   @unique
+  name        String
+  description String?
+  icon        String?
+  userBadges  UserBadge[]
+}
+
+model UserBadge {
+  id       String  @id @default(cuid())
+  userId   String
+  badgeId  String
+  awardedAt DateTime @default(now())
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  badge Badge @relation(fields: [badgeId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, badgeId])
+}
+
+// ==========================
+// Community
+// ==========================
+
+model EssayPeerReview {
+  id             String   @id @default(cuid())
+  submissionId   String
+  reviewerId     String
+  comments       String
+  suggestions    Json?
+  bandSuggestion Float?
+  createdAt      DateTime @default(now())
+
+  submission WritingSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  reviewer   User              @relation("ReviewerReviews", fields: [reviewerId], references: [id], onDelete: Cascade)
+}
+
+model SpeakingPartnerRequest {
+  id             String               @id @default(cuid())
+  userId         String
+  availability   Json?
+  timezone       String?
+  status         PartnerRequestStatus @default(OPEN)
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  matchesAsA SpeakingMatch[] @relation("MatchA")
+  matchesAsB SpeakingMatch[] @relation("MatchB")
+}
+
+model SpeakingMatch {
+  id         String   @id @default(cuid())
+  requestAId String
+  requestBId String
+  status     String   @default("active")
+  createdAt  DateTime @default(now())
+
+  requestA SpeakingPartnerRequest @relation("MatchA", fields: [requestAId], references: [id], onDelete: Cascade)
+  requestB SpeakingPartnerRequest @relation("MatchB", fields: [requestBId], references: [id], onDelete: Cascade)
+}
+
+// ==========================
+// Continued Learning
+// ==========================
+
+model ContinuedModule {
+  id          String            @id @default(cuid())
+  category    ContinuedCategory
+  title       String
+  description String?
+  isPublished Boolean           @default(false)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  lessons Lesson[]
+}
+
+model Lesson {
+  id        String   @id @default(cuid())
+  moduleId  String
+  title     String
+  content   String?
+  mediaUrl  String?
+  order     Int      @default(0)
+
+  module ContinuedModule @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  progresses LessonProgress[]
+}
+
+model LessonProgress {
+  id        String               @id @default(cuid())
+  userId    String
+  lessonId  String
+  status    LessonProgressStatus @default(NOT_STARTED)
+  score     Float?
+  updatedAt DateTime             @updatedAt
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lesson Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, lessonId])
+}
+
+// ==========================
+// Analytics
+// ==========================
+
+model AnalyticsEvent {
+  id        String   @id @default(cuid())
+  userId    String?
+  name      String
+  properties Json?
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+}
